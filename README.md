@@ -45,6 +45,19 @@ Opsi lain:
 
 Berhenti dan jangan install jika verdict `HIGH_RISK`.
 
+## Windows
+
+Butuh [Python 3.10+](https://www.python.org/downloads/) dan [Git for Windows](https://git-scm.com/download/win) (agar `git` tersedia di PATH).
+
+```powershell
+py repoguard.py https://github.com/owner/repo
+py repoguard.py C:\path\to\repo --json > report.json
+```
+
+Di Windows tidak ada bit eksekusi, jadi file tersembunyi dinilai berbahaya dari ekstensinya
+(`.bat`, `.ps1`, `.vbs`, ...); `.env` tetap dilaporkan `MEDIUM`. Output dipaksa UTF-8
+saat stream di-redirect supaya tidak gagal dengan codepage lama.
+
 ## Verdict dan kode keluar
 
 | Verdict | Arti | Kode keluar |

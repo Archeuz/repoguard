@@ -183,7 +183,7 @@ LINE_RULES = [
         "B64_DECODE_PIPE_SH",
         "HIGH",
         "exec-remot",
-        "Meng-decode base64 lalu mengejekannya di shell",
+        "Meng-decode base64 lalu mengeksekusinya di shell",
         r"\bbase64\s+(?:-d|--decode)\b[^\n]*\|\s*(?:ba)?sh\b",
     ),
     Rule(
@@ -841,7 +841,10 @@ class Scanner:
             return
 
         ext = path.suffix.lower()
-        if ext in SCRIPT_EXTS or os.access(path, os.X_OK):
+        # os.access(X_OK) tidak bermakna di Windows; di sana hanya ekstensi
+        # skrip yang menandakan file tersembunyi itu berbahaya.
+        executable = ext in SCRIPT_EXTS or (os.name != "nt" and os.access(path, os.X_OK))
+        if executable:
             severity = "HIGH"
             message = f"File tersembunyi yang dapat dieksekusi/berupa skrip ({name})"
         elif name in {".env", ".env.local", ".env.production", ".env.development"}:
@@ -957,6 +960,22 @@ def clone_repo(url: str, dest: Path) -> None:
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).strip()
         raise RuntimeError(f"git clone gagal: {err[:500]}")
+
+
+def remove_tree(path: Path) -> None:
+    """Hapus direktori, termasuk file read-only (umum di hasil git clone Windows)."""
+
+    def retry(func, p, _exc) -> None:
+        try:
+            os.chmod(p, 0o700)
+            func(p)
+        except OSError:
+            pass
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:
+        shutil.rmtree(path, onerror=retry)
 
 
 def git_info(root: Path) -> tuple[str | None, str | None]:
@@ -1207,6 +1226,18 @@ def exit_code_for(result: dict[str, Any]) -> int:
     return 0
 
 
+def configure_stdio() -> None:
+    """Cegah crash Unicode saat output di-redirect di Windows (mis. cp1252)."""
+    if os.name != "nt":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="repoguard",
@@ -1227,6 +1258,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_stdio()
     args = build_parser().parse_args(argv)
     scanner = Scanner(max_files=args.max_files, max_total_bytes=args.max_bytes)
     tmp_dir: Path | None = None
@@ -1295,7 +1327,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.keep:
                 print(f"Clone disimpan di: {tmp_dir}", file=sys.stderr)
             else:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+                remove_tree(tmp_dir)
 
 
 if __name__ == "__main__":

@@ -131,6 +131,7 @@ class RepoguardTests(unittest.TestCase):
             self.assertEqual(severities[".env"], "MEDIUM")
             self.assertEqual(severities[".evil.sh"], "HIGH")
 
+    @unittest.skipIf(os.name == "nt", "os.symlink butuh Developer Mode/admin di Windows")
     def test_symlink_outside_is_medium(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
