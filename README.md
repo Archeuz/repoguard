@@ -66,7 +66,8 @@ Menjalankan repoguard ke source code-nya sendiri **tidak akan** menghasilkan `CL
 definisi rule berisi pola berbahaya sebagai string, README mendokumentasikan contoh `curl | bash`,
 dan fixture test sengaja berisi payload. Itu bukan malware di repo ini.
 
-- `--exclude 'test_*.py' --exclude 'README.md'` membuang dokumentasi dan fixture.
+- `--exclude 'test_*.py' --exclude 'README.md' --exclude '.github/workflows/tests.yml'` membuang
+  dokumentasi, fixture test, dan fixture CI (job `package` sengaja memuat contoh `curl | bash`).
 - Jangan mengecualikan `repoguard.py` kalau kamu ingin memindai inti tools; temuan self-referential
   di definisi rule memang diharapkan.
 - Untuk CI, gunakan fixture bersih/kotor yang terkontrol lewat unit test

@@ -362,6 +362,8 @@ class RepoguardTests(unittest.TestCase):
             result = self.scan_json(repo)
             self.assertEqual(result["metadata_status"], "not_applicable")
             self.assertEqual(result["verdict"], "CLEAN")
+            self.assertIn("tidak berlaku (path lokal)", result["verdict_label"])
+            self.assertNotIn("tidak diverifikasi", result["verdict_label"])
 
     def test_max_files_marks_incomplete(self):
         with tempfile.TemporaryDirectory() as tmp:

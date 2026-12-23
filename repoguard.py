@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 TOOL = "repoguard"
 
 SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
@@ -1161,7 +1161,11 @@ def build_result(
         "CLEAN": "BERSIH MENURUT HEURISTIK — bukan jaminan mutlak",
     }
     verdict_label = labels[verdict]
-    if verdict == "CLEAN" and metadata_status != "ok":
+    if verdict == "CLEAN" and metadata_status == "not_applicable":
+        verdict_label = (
+            "BERSIH (FILE SAJA) — metadata tidak berlaku (path lokal); bukan jaminan mutlak"
+        )
+    elif verdict == "CLEAN" and metadata_status != "ok":
         verdict_label = (
             "BERSIH (FILE SAJA) — metadata tidak diverifikasi; bukan jaminan mutlak"
         )
