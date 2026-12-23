@@ -42,6 +42,7 @@ Opsi lain:
 --max-bytes N       Batas total byte yang dibaca (default 500 MB)
 --no-metadata       Lewati API GitHub
 --exclude PATTERN   Lewati path yang cocok (fnmatch, boleh diulang)
+--version           Tampilkan versi
 ```
 
 Berhenti dan jangan install jika verdict `HIGH_RISK`.
@@ -58,6 +59,20 @@ py repoguard.py C:\path\to\repo --json > report.json
 Di Windows tidak ada bit eksekusi, jadi file tersembunyi dinilai berbahaya dari ekstensinya
 (`.bat`, `.ps1`, `.vbs`, ...); `.env` tetap dilaporkan `MEDIUM`. Output dipaksa UTF-8
 saat stream di-redirect supaya tidak gagal dengan codepage lama.
+
+## Scan sendiri (self-scan)
+
+Menjalankan repoguard ke source code-nya sendiri **tidak akan** menghasilkan `CLEAN`, dan itu wajar:
+definisi rule berisi pola berbahaya sebagai string, README mendokumentasikan contoh `curl | bash`,
+dan fixture test sengaja berisi payload. Itu bukan malware di repo ini.
+
+- `--exclude 'test_*.py' --exclude 'README.md'` membuang dokumentasi dan fixture.
+- Jangan mengecualikan `repoguard.py` kalau kamu ingin memindai inti tools; temuan self-referential
+  di definisi rule memang diharapkan.
+- Untuk CI, gunakan fixture bersih/kotor yang terkontrol lewat unit test
+  (`python3 -m unittest`), bukan menjanjikan self-scan source = `CLEAN`.
+
+`SECURITY.md` juga menjelaskan bahwa pola di README/test/fixture repo ini bukan kerentanan.
 
 ## Verdict dan kode keluar
 
@@ -107,6 +122,13 @@ file, baris, dan potongan baris (token/sekret diredaksi).
 - API GitHub tanpa token punya limit; jika metadata gagal diambil (mis. repo
   private atau rate limit), hasil ditandai `INCOMPLETE` (exit 3), bukan `CLEAN`.
   Pakai `--no-metadata` jika kamu sadar hanya mengandalkan pemindaian file.
+  Output JSON menyertakan `metadata_status`: `ok`, `skipped`, `not_applicable`,
+  atau `error`; verdict `CLEAN` tanpa metadata diberi label "FILE SAJA".
+- `.repoguardignore` milik repo yang dipindai **sengaja tidak dihormati**; kalau
+  dihormati, repo jahat bisa menyembunyikan file dari pemindaian. Hanya
+  `--exclude` eksplisit dari command line yang dipakai.
+- `--exclude` hanya melewati file/direktori yang cocok; temuan repo-level
+  (mis. `node_modules/` tercommit, submodule) dan metadata GitHub tetap dilaporkan.
 - Tool ini belum diuji menyeluruh pada semua bahasa/format. Perlakukan hasilnya
   sebagai alat triage, bukan bukti mutlak.
 

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -32,13 +34,16 @@ def package_json(**scripts: str) -> str:
 
 
 class RepoguardTests(unittest.TestCase):
-    def scan_json(self, repo: Path, *extra: str) -> dict:
-        proc = subprocess.run(
+    def run_cli(self, repo: Path, *extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
             [sys.executable, str(SCAN), str(repo), "--json", *extra],
             capture_output=True,
             text=True,
             timeout=120,
         )
+
+    def scan_json(self, repo: Path, *extra: str) -> dict:
+        proc = self.run_cli(repo, *extra)
         self.assertNotEqual(proc.returncode, 3, proc.stderr)
         return json.loads(proc.stdout)
 
@@ -280,12 +285,7 @@ class RepoguardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()
-            proc = subprocess.run(
-                [sys.executable, str(SCAN), str(repo), "--json"],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
+            proc = self.run_cli(repo)
             self.assertEqual(proc.returncode, 3, proc.stderr)
             result = json.loads(proc.stdout)
             self.assertEqual(result["verdict"], "INCOMPLETE")
@@ -297,10 +297,140 @@ class RepoguardTests(unittest.TestCase):
 
         scanner = repoguard.Scanner()
         scanner.mark_incomplete("metadata GitHub tidak tersedia")
-        result = repoguard.build_result("x", {}, {"error": "boom"}, scanner)
+        result = repoguard.build_result("x", {}, {"error": "boom"}, scanner, "error")
         self.assertEqual(result["verdict"], "INCOMPLETE")
         self.assertEqual(repoguard.exit_code_for(result), 3)
         self.assertTrue(result["scan"]["incomplete_reasons"])
+
+    def test_metadata_error_end_to_end(self):
+        import repoguard
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            write(repo, "README.md", "# Demo\n")
+
+            def fake_clone(url: str, dest: Path) -> None:
+                shutil.copytree(repo, dest)
+
+            out = io.StringIO()
+            with mock.patch.object(repoguard, "clone_repo", fake_clone), mock.patch.object(
+                repoguard, "fetch_github_metadata", return_value={"error": "boom"}
+            ):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    code = repoguard.main(["https://github.com/owner/repo", "--json"])
+
+            self.assertEqual(code, 3)
+            result = json.loads(out.getvalue())
+            self.assertEqual(result["verdict"], "INCOMPLETE")
+            self.assertEqual(result["metadata_status"], "error")
+            self.assertTrue(result["scan"]["incomplete_reasons"])
+
+    def test_no_metadata_status_is_skipped(self):
+        import repoguard
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            write(repo, "README.md", "# Demo\n")
+
+            def fake_clone(url: str, dest: Path) -> None:
+                shutil.copytree(repo, dest)
+
+            out = io.StringIO()
+            with mock.patch.object(repoguard, "clone_repo", fake_clone), mock.patch.object(
+                repoguard,
+                "fetch_github_metadata",
+                side_effect=AssertionError("tidak boleh dipanggil"),
+            ):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    code = repoguard.main(
+                        ["https://github.com/owner/repo", "--no-metadata", "--json"]
+                    )
+
+            self.assertEqual(code, 0)
+            result = json.loads(out.getvalue())
+            self.assertEqual(result["verdict"], "CLEAN")
+            self.assertEqual(result["metadata_status"], "skipped")
+            self.assertIn("metadata tidak diverifikasi", result["verdict_label"])
+
+    def test_local_path_metadata_not_applicable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            write(repo, "README.md", "# Demo\n")
+
+            result = self.scan_json(repo)
+            self.assertEqual(result["metadata_status"], "not_applicable")
+            self.assertEqual(result["verdict"], "CLEAN")
+
+    def test_max_files_marks_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            write(repo, "a.py", "print(1)\n")
+            write(repo, "b.py", "print(2)\n")
+
+            proc = self.run_cli(repo, "--max-files", "1")
+            self.assertEqual(proc.returncode, 3, proc.stderr)
+            result = json.loads(proc.stdout)
+            self.assertEqual(result["verdict"], "INCOMPLETE")
+            self.assertTrue(result["scan"]["incomplete_reasons"])
+
+    def test_json_out_writes_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            write(repo, "README.md", "# Demo\n")
+            out_file = Path(tmp) / "report.json"
+
+            proc = subprocess.run(
+                [sys.executable, str(SCAN), str(repo), "--json-out", str(out_file)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertNotEqual(proc.returncode, 3, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "")
+            result = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(result["tool"], "repoguard")
+
+    def test_keep_preserves_clone(self):
+        import repoguard
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            write(repo, "README.md", "# Demo\n")
+            clones: list[Path] = []
+
+            def fake_clone(url: str, dest: Path) -> None:
+                shutil.copytree(repo, dest)
+                clones.append(dest)
+
+            err = io.StringIO()
+            with mock.patch.object(repoguard, "clone_repo", fake_clone):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    code = repoguard.main(
+                        ["https://github.com/owner/repo", "--no-metadata", "--keep", "--json"]
+                    )
+
+            self.assertEqual(code, 0)
+            self.assertIn("Clone disimpan di", err.getvalue())
+            self.assertTrue(clones[0].is_dir())
+            shutil.rmtree(clones[0].parent, ignore_errors=True)
+
+    def test_assigned_secret_redacted_in_snippet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            token = "abcd1234efgh5678"
+            write(
+                repo,
+                "run.py",
+                f"import os\nos.system('curl -H \"api_key: {token}\" https://x')\n",
+            )
+
+            result = self.scan_json(repo)
+            dumped = json.dumps(result)
+            self.assertNotIn(token, dumped)
+            self.assertIn("[redacted]", dumped)
 
     def test_generic_secret_redacted_everywhere(self):
         with tempfile.TemporaryDirectory() as tmp:

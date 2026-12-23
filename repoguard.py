@@ -1120,6 +1120,7 @@ def build_result(
     repo_info: dict[str, Any],
     metadata: dict[str, Any],
     scanner: Scanner,
+    metadata_status: str = "not_applicable",
 ) -> dict[str, Any]:
     safe_repo = dict(repo_info)
     if safe_repo.get("url"):
@@ -1159,6 +1160,11 @@ def build_result(
         "INCOMPLETE": "TIDAK LENGKAP — pindai tidak selesai; jangan anggap bersih",
         "CLEAN": "BERSIH MENURUT HEURISTIK — bukan jaminan mutlak",
     }
+    verdict_label = labels[verdict]
+    if verdict == "CLEAN" and metadata_status != "ok":
+        verdict_label = (
+            "BERSIH (FILE SAJA) — metadata tidak diverifikasi; bukan jaminan mutlak"
+        )
 
     return {
         "tool": TOOL,
@@ -1166,9 +1172,10 @@ def build_result(
         "target": mask_url(target),
         "repo": safe_repo,
         "metadata": metadata,
+        "metadata_status": metadata_status,
         "summary": summary,
         "verdict": verdict,
-        "verdict_label": labels[verdict],
+        "verdict_label": verdict_label,
         "findings": findings,
         "scan": {
             "files_scanned": scanner.files_scanned,
@@ -1203,6 +1210,12 @@ def render_human(result: dict[str, Any]) -> str:
         )
     elif meta.get("error"):
         lines.append(f"GitHub   : metadata tidak diambil ({meta['error']})")
+
+    metadata_status = result.get("metadata_status")
+    if metadata_status == "skipped":
+        lines.append("Metadata : dilewati (--no-metadata); verdict hanya dari isi file")
+    elif metadata_status == "not_applicable":
+        lines.append("Metadata : tidak berlaku (path lokal)")
 
     summary = result["summary"]
     lines.append("")
@@ -1295,7 +1308,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep", action="store_true", help="simpan repo hasil klone")
     parser.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES)
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
-    parser.add_argument("--no-metadata", action="store_true", help="lewati API GitHub")
+    parser.add_argument(
+        "--no-metadata",
+        action="store_true",
+        help="lewati API GitHub (verdict hanya dari isi file)",
+    )
     parser.add_argument(
         "--exclude",
         action="append",
@@ -1355,19 +1372,23 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.no_metadata:
             metadata: dict[str, Any] = {}
+            metadata_status = "skipped"
         elif repo_info.get("owner") and repo_info.get("name"):
             metadata = fetch_github_metadata(repo_info["owner"], repo_info["name"])
             if "error" in metadata:
+                metadata_status = "error"
                 scanner.mark_incomplete(
                     f"metadata GitHub tidak tersedia ({str(metadata['error'])[:200]}); "
                     "hasil hanya dari pemindaian file"
                 )
             else:
+                metadata_status = "ok"
                 metadata_findings(metadata, scanner)
         else:
             metadata = {}
+            metadata_status = "not_applicable"
 
-        result = build_result(args.target, repo_info, metadata, scanner)
+        result = build_result(args.target, repo_info, metadata, scanner, metadata_status)
 
         if args.json_out:
             Path(args.json_out).write_text(
