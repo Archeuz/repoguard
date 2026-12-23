@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 .venv/
 report.json
+build/
+dist/
+*.egg-info/
