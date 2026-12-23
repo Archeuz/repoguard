@@ -41,6 +41,7 @@ Opsi lain:
 --max-files N       Batas jumlah file (default 20000)
 --max-bytes N       Batas total byte yang dibaca (default 500 MB)
 --no-metadata       Lewati API GitHub
+--exclude PATTERN   Lewati path yang cocok (fnmatch, boleh diulang)
 ```
 
 Berhenti dan jangan install jika verdict `HIGH_RISK`.
@@ -64,7 +65,7 @@ saat stream di-redirect supaya tidak gagal dengan codepage lama.
 |---|---|---|
 | `HIGH_RISK` | Ada temuan kritikal/tinggi. Jangan install; tinjau dulu. | 2 |
 | `SUSPICIOUS` | Ada temuan medium. Bisa sah (mis. `pickle`, `pull_request_target`), jadi wajib dibaca konteksnya. | 1 |
-| `INCOMPLETE` | Pindai tidak selesai (batas file/byte tercapai atau error). Jangan anggap bersih. | 3 |
+| `INCOMPLETE` | Pindai tidak selesai: batas file/byte tercapai, metadata GitHub gagal diambil, atau tidak ada file yang bisa dipindai. Jangan anggap bersih. | 3 |
 | `CLEAN` | Tidak ada temuan medium ke atas menurut heuristik. **Bukan jaminan mutlak.** | 0 |
 
 Kode keluar 3 juga dipakai untuk error (mis. repo tidak ditemukan / git clone gagal).
@@ -103,8 +104,9 @@ file, baris, dan potongan baris (token/sekret diredaksi).
 - `MEDIUM` dan `LOW` memang bisa berasal dari kode sah. Contoh: `pickle.loads`,
   `child_process`, `pull_request_target`, atau URL IP di dokumentasi. Baca
   konteksnya, jangan langsung menghukum repo.
-- API GitHub tanpa token punya limit; metadata bisa gagal dan tidak mengubah
-  verdict pemindaian file.
+- API GitHub tanpa token punya limit; jika metadata gagal diambil (mis. repo
+  private atau rate limit), hasil ditandai `INCOMPLETE` (exit 3), bukan `CLEAN`.
+  Pakai `--no-metadata` jika kamu sadar hanya mengandalkan pemindaian file.
 - Tool ini belum diuji menyeluruh pada semua bahasa/format. Perlakukan hasilnya
   sebagai alat triage, bukan bukti mutlak.
 
@@ -138,6 +140,7 @@ Files:
 
 - `repoguard.py` — scanner utama (stdlib saja)
 - `test_repoguard.py` — test fixture lokal (tanpa jaringan)
+- `pyproject.toml` — metadata paket + entry point `repoguard`
 
 ## Lisensi
 

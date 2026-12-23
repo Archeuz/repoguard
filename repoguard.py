@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import fnmatch
 import json
 import os
 import re
@@ -453,16 +454,36 @@ BLOB_CODE_RE = re.compile(
     r"decodeURIComponent|Buffer\.from|zlib|marshal|pickle|child_process|os\.system|subprocess|spawn|execSync)\b",
     re.IGNORECASE,
 )
-LONG_TOKEN_RE = re.compile(
+SECRET_RE = re.compile(
     r"(?<![A-Za-z0-9+/])(?:"
     r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}"
     r"|github_pat_[A-Za-z0-9_]{80,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|sk-[A-Za-z0-9_-]{20,}"
+    r"|AIza[0-9A-Za-z_-]{35}"
+    r"|hf_[A-Za-z0-9]{30,}"
+    r"|glpat-[A-Za-z0-9_-]{20,}"
+    r"|npm_[A-Za-z0-9]{36}"
     r"|[A-Za-z0-9+/]{40,}={0,2}"
     r"|[0-9a-fA-F]{64,}"
     r")(?![A-Za-z0-9+/])"
 )
+
+PEM_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+ASSIGNED_SECRET_RE = re.compile(
+    r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd|access[_-]?key|"
+    r"private[_-]?key|auth[_-]?key)\b['\"]?(\s*[:=]\s*)(['\"]?)([^\s'\"]{6,})"
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Sensor token/sekret sebelum teks masuk ke laporan."""
+    text = PEM_KEY_RE.sub("[redacted]", text)
+    text = SECRET_RE.sub("[redacted]", text)
+    return ASSIGNED_SECRET_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}[redacted]", text
+    )
 
 HIDDEN_ALLOW = {
     ".gitignore",
@@ -535,12 +556,26 @@ RULE_SEVERITY_OVERRIDES = {
 class Scanner:
     max_files: int = DEFAULT_MAX_FILES
     max_total_bytes: int = DEFAULT_MAX_BYTES
+    exclude: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     _seen: set[tuple[str, str | None, int | None, str]] = field(default_factory=set)
     files_scanned: int = 0
     bytes_scanned: int = 0
     truncated_files: int = 0
-    limits_hit: bool = False
+    incomplete_reasons: list[str] = field(default_factory=list)
+
+    def mark_incomplete(self, reason: str) -> None:
+        if reason not in self.incomplete_reasons:
+            self.incomplete_reasons.append(reason)
+
+    def _is_excluded(self, rel: str) -> bool:
+        name = rel.rsplit("/", 1)[-1]
+        for pattern in self.exclude:
+            if fnmatch.fnmatch(rel, pattern):
+                return True
+            if "/" not in pattern and fnmatch.fnmatch(name, pattern):
+                return True
+        return False
 
     def add_finding(
         self,
@@ -577,15 +612,23 @@ class Scanner:
         self._scan_deps(root)
 
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if d not in SKIP_DIRS
+                and not self._is_excluded((Path(dirpath) / d).relative_to(root).as_posix())
+            )
 
             for filename in sorted(filenames):
                 if self.files_scanned >= self.max_files or self.bytes_scanned >= self.max_total_bytes:
-                    self.limits_hit = True
+                    self.mark_incomplete("batas maksimum file/byte tercapai; hasil tidak lengkap")
                     break
 
                 path = Path(dirpath) / filename
                 rel = path.relative_to(root).as_posix()
+
+                if self._is_excluded(rel):
+                    continue
 
                 try:
                     if path.is_symlink():
@@ -616,7 +659,7 @@ class Scanner:
                     )
 
                 if self.files_scanned >= self.max_files or self.bytes_scanned >= self.max_total_bytes:
-                    self.limits_hit = True
+                    self.mark_incomplete("batas maksimum file/byte tercapai; hasil tidak lengkap")
                     break
 
                 try:
@@ -909,19 +952,17 @@ class Scanner:
                 for rule in LINE_RULES
             )
             severity = "HIGH" if dangerous else "MEDIUM"
-            safe_cmd = LONG_TOKEN_RE.sub("[redacted]", cmd[:160])
+            safe_cmd = redact_secrets(cmd[:160])
             message = f"Script lifecycle '{name}' akan dijalankan saat instal: {safe_cmd}"
             if dangerous:
                 message += " — pola unduh/eksekusi berbahaya terdeteksi"
             self.add_finding(severity, "INSTALL_LIFECYCLE", "install-hook", message, rel, line)
 
 
-def make_snippet(line: str, redact: bool = False) -> str:
-    text = line.strip()
+def make_snippet(line: str) -> str:
+    text = redact_secrets(line.strip())
     if len(text) > 300:
         text = text[:300] + "..."
-    if redact:
-        text = LONG_TOKEN_RE.sub("[redacted]", text)
     return text
 
 
@@ -1107,7 +1148,7 @@ def build_result(
         verdict = "HIGH_RISK"
     elif "MEDIUM" in severities:
         verdict = "SUSPICIOUS"
-    elif scanner.limits_hit:
+    elif scanner.incomplete_reasons:
         verdict = "INCOMPLETE"
     else:
         verdict = "CLEAN"
@@ -1133,7 +1174,8 @@ def build_result(
             "files_scanned": scanner.files_scanned,
             "bytes_scanned": scanner.bytes_scanned,
             "truncated_files": scanner.truncated_files,
-            "limits_hit": scanner.limits_hit,
+            "incomplete": bool(scanner.incomplete_reasons),
+            "incomplete_reasons": list(scanner.incomplete_reasons),
         },
     }
 
@@ -1206,8 +1248,8 @@ def render_human(result: dict[str, Any]) -> str:
     )
     if scan.get("truncated_files"):
         lines.append(f"CATATAN: {scan['truncated_files']} file > 2 MB hanya sebagian dipindai")
-    if scan.get("limits_hit"):
-        lines.append("CATATAN: batas pindai tercapai; hasil tidak lengkap")
+    for reason in scan.get("incomplete_reasons") or []:
+        lines.append(f"CATATAN: {reason}")
     lines.append("")
     lines.append(
         "Catatan: analisis statis/heuristik, bukan jaminan. Untuk repo berisiko tinggi, "
@@ -1254,13 +1296,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES)
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
     parser.add_argument("--no-metadata", action="store_true", help="lewati API GitHub")
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="lewati path yang cocok dengan pola fnmatch (boleh diulang), mis. --exclude 'tests/*'",
+    )
+    parser.add_argument("--version", action="version", version=f"{TOOL} {VERSION}")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     configure_stdio()
     args = build_parser().parse_args(argv)
-    scanner = Scanner(max_files=args.max_files, max_total_bytes=args.max_bytes)
+    scanner = Scanner(
+        max_files=args.max_files,
+        max_total_bytes=args.max_bytes,
+        exclude=args.exclude,
+    )
     tmp_dir: Path | None = None
 
     try:
@@ -1296,11 +1350,20 @@ def main(argv: list[str] | None = None) -> int:
 
         scanner.scan_tree(root)
 
+        if scanner.files_scanned == 0:
+            scanner.mark_incomplete("tidak ada file berisi yang bisa dipindai")
+
         if args.no_metadata:
             metadata: dict[str, Any] = {}
         elif repo_info.get("owner") and repo_info.get("name"):
             metadata = fetch_github_metadata(repo_info["owner"], repo_info["name"])
-            metadata_findings(metadata, scanner)
+            if "error" in metadata:
+                scanner.mark_incomplete(
+                    f"metadata GitHub tidak tersedia ({str(metadata['error'])[:200]}); "
+                    "hasil hanya dari pemindaian file"
+                )
+            else:
+                metadata_findings(metadata, scanner)
         else:
             metadata = {}
 
