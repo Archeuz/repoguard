@@ -141,6 +141,7 @@ Files:
 - `repoguard.py` — scanner utama (stdlib saja)
 - `test_repoguard.py` — test fixture lokal (tanpa jaringan)
 - `pyproject.toml` — metadata paket + entry point `repoguard`
+- `SECURITY.md` — kebijakan pelaporan kerentanan
 
 ## Lisensi
 
